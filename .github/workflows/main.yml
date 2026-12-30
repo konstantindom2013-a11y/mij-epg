@@ -2,8 +2,8 @@ name: Daily EPG Update
 
 on:
   schedule:
-    - cron: '0 4 * * *' # Läuft jeden Tag um 04:00 Uhr UTC
-  workflow_dispatch:    # Erlaubt dir, das Skript jederzeit manuell zu starten
+    - cron: '0 4 * * *'
+  workflow_dispatch:
 
 jobs:
   build:
@@ -23,16 +23,52 @@ jobs:
           cd epg-tool
           npm install
 
-      - name: EPG für eigene channels.xml erstellen
+      - name: Passende EPG-Quellen aus channel.txt filtern
+        run: |
+          python3 - << 'EOF'
+          import glob, re, xml.etree.ElementTree as ET
+
+          def clean(s):
+              s = s.lower()
+              s = re.sub(r'\b(hd|fhd|uhd|4k|sd|50|60fps)\b', '', s)
+              s = re.sub(r'\[.*?\]|\(.*?\)', '', s)
+              return re.sub(r'[^a-zа-яё0-9]+', '', s)
+
+          with open("channel.txt", "r", encoding="utf-8", errors="ignore") as f:
+              wanted_raw = [line.strip() for line in f if line.strip()]
+
+          wanted_map = {clean(name): name for name in wanted_raw if clean(name)}
+          matched = {}
+
+          for xml_file in glob.glob("epg-tool/sites/*/*.channels.xml"):
+              try:
+                  tree = ET.parse(xml_file)
+                  for ch in tree.getroot().findall("channel"):
+                      cname = clean(ch.text or "")
+                      if cname in wanted_map and cname not in matched:
+                          ch.text = wanted_map[cname]
+                          matched[cname] = ch
+              except Exception:
+                  pass
+
+          root = ET.Element("channels")
+          for ch in matched.values():
+              root.append(ch)
+
+          ET.ElementTree(root).write("channels.xml", encoding="utf-8", xml_declaration=True)
+          print(f"{len(matched)} offizielle EPG-Quellen gefunden!")
+          EOF
+
+      - name: EPG-Daten sammeln (epg.xml.gz)
         run: |
           cd epg-tool
-          npm run grab --- --channels=../channels.xml --output=../epg.xml --gzip
+          npm run grab --- --channels=../channels.xml --output=../epg.xml --gzip --maxConnections=5
 
-      - name: Fertige epg.xml.gz speichern
+      - name: Fertige epg.xml.gz und channels.xml speichern
         run: |
           rm -rf epg-tool
           git config user.name "GitHub Action"
           git config user.email "action@github.com"
-          git add epg.xml.gz
+          git add epg.xml.gz channels.xml
           git commit -m "Update EPG" || exit 0
           git push
